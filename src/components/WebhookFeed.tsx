@@ -27,9 +27,72 @@ interface WebhookFeedProps {
   }) => Promise<void>;
   onClearLogs: () => Promise<void>;
   onRefresh: () => Promise<void>;
-  onResendWebhook: (logId: string) => Promise<void>;
+  onResendWebhook: (logId: string, options: ResendOptions) => Promise<ResendResult>;
+  onCheckChatPing: (nonce: string) => Promise<PingStatus>;
   onSelectForChatSimulator: (ticketId: string | number) => void;
 }
+
+export interface ResendOptions {
+  pingCallback: boolean;
+  rtCheck: boolean;
+}
+
+export interface PingDebug {
+  nonce: string;
+  delivered: boolean;
+  deliveryMode: string;
+  callbackExpected: boolean;
+  message: string;
+}
+
+export interface RtCheckDebug {
+  rtConfigured: boolean;
+  message?: string;
+  user?: { checked: boolean; found?: boolean; id?: string | number; name?: string; error?: string };
+  ticket?: {
+    checked: boolean;
+    found?: boolean;
+    status?: string;
+    queue?: string;
+    owner?: string;
+    subject?: string;
+    canCorrespond?: boolean;
+    lifecycleTransitions?: string[];
+    error?: string;
+  };
+}
+
+export interface ResendResult {
+  success: boolean;
+  message?: string;
+  debug?: { ping?: PingDebug; rtCheck?: RtCheckDebug };
+}
+
+export interface PingStatus {
+  received: boolean;
+  receivedAt?: string;
+  actorEmail?: string;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const formatRtCheck = (rt: RtCheckDebug): string[] => {
+  if (!rt.rtConfigured) return ['RT check: RT auth token is not configured'];
+  const lines: string[] = [];
+  if (rt.user?.checked) {
+    if (rt.user.error) lines.push(`RT user lookup error: ${rt.user.error}`);
+    else if (rt.user.found) lines.push(`RT user: #${rt.user.id} (${rt.user.name})`);
+    else lines.push('RT user: not found for requestor email');
+  }
+  if (rt.ticket?.checked) {
+    if (rt.ticket.error) lines.push(`RT ticket error: ${rt.ticket.error}`);
+    else
+      lines.push(
+        `RT ticket: status ${rt.ticket.status}, queue ${rt.ticket.queue || '—'}, owner ${rt.ticket.owner || 'none'}, correspond ${rt.ticket.canCorrespond ? 'allowed' : 'not allowed'}, transitions [${(rt.ticket.lifecycleTransitions || []).join(', ')}]`
+      );
+  }
+  return lines;
+};
 
 const PRESETS = [
   {
@@ -68,6 +131,7 @@ export const WebhookFeed: React.FC<WebhookFeedProps> = ({
   onClearLogs,
   onRefresh,
   onResendWebhook,
+  onCheckChatPing,
   onSelectForChatSimulator,
 }) => {
   const [selectedLog, setSelectedLog] = useState<WebhookLogItem | null>(null);
@@ -75,6 +139,7 @@ export const WebhookFeed: React.FC<WebhookFeedProps> = ({
   const [isSimulating, setIsSimulating] = useState(false);
   const [resendingLogId, setResendingLogId] = useState<string | null>(null);
   const [resendMessage, setResendMessage] = useState<string | null>(null);
+  const [debugOptions, setDebugOptions] = useState<ResendOptions>({ pingCallback: false, rtCheck: false });
   const [activeSubTab, setActiveSubTab] = useState<'webhooks' | 'interactions'>('webhooks');
 
   const copyToClipboard = (text: string, id: string) => {
@@ -92,16 +157,41 @@ export const WebhookFeed: React.FC<WebhookFeedProps> = ({
     }
   };
 
+  const waitForPing = async (nonce: string): Promise<PingStatus> => {
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      await sleep(2000);
+      const status = await onCheckChatPing(nonce);
+      if (status.received) return status;
+    }
+    return { received: false };
+  };
+
   const handleResend = async (log: WebhookLogItem) => {
     setResendingLogId(log.id);
+    const messageLines: string[] = [];
+    const usesDebug = debugOptions.pingCallback || debugOptions.rtCheck;
     try {
-      await onResendWebhook(log.id);
-      setResendMessage(`RT #${log.ticketId} card resent to Google Chat.`);
+      const result = await onResendWebhook(log.id, debugOptions);
+      messageLines.push(`RT #${log.ticketId} card ${result.success ? 'resent to' : 'failed to reach'} Google Chat.`);
+      const ping = result.debug?.ping;
+      if (ping) {
+        messageLines.push(`Callback ping: ${ping.message}`);
+        if (ping.callbackExpected) {
+          const status = await waitForPing(ping.nonce);
+          messageLines.push(
+            status.received
+              ? `Callback received by RT Connect at ${status.receivedAt}${status.actorEmail ? ` from ${status.actorEmail}` : ''}.`
+              : 'No callback received within 30s. Check the Chat app interaction endpoint and the public reverse proxy route /api/chat/interactive.'
+          );
+        }
+      }
+      if (result.debug?.rtCheck) messageLines.push(...formatRtCheck(result.debug.rtCheck));
     } catch (error: any) {
-      setResendMessage(`Resend failed: ${error.message}`);
+      messageLines.push(`Resend failed: ${error.message}`);
     } finally {
+      setResendMessage(messageLines.join('\n'));
       setResendingLogId(null);
-      setTimeout(() => setResendMessage(null), 5000);
+      setTimeout(() => setResendMessage(null), usesDebug ? 60000 : 5000);
     }
   };
 
@@ -142,8 +232,28 @@ export const WebhookFeed: React.FC<WebhookFeedProps> = ({
             </div>
           </div>
 
+          <div className="mt-3 flex flex-wrap items-center gap-4 text-[11px] text-slate-400">
+            <span className="font-medium text-slate-300">Resend debug options:</span>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={debugOptions.pingCallback}
+                onChange={(e) => setDebugOptions({ ...debugOptions, pingCallback: e.target.checked })}
+              />
+              <span>Callback ping (verify Chat button reaches RT Connect)</span>
+            </label>
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={debugOptions.rtCheck}
+                onChange={(e) => setDebugOptions({ ...debugOptions, rtCheck: e.target.checked })}
+              />
+              <span>RT check (user lookup and ticket resolution)</span>
+            </label>
+          </div>
+
           {resendMessage && (
-            <div className="mt-3 p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300">
+            <div className="mt-3 p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-300 whitespace-pre-line">
               {resendMessage}
             </div>
           )}

@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
-    "start": "NODE_ENV=production tsx server.ts",
+    "dev": "vite",
+    "start": "go run ./cmd/rtconnect",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

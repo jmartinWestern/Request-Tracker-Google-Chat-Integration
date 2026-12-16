@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Header } from './components/Header';
-import { WebhookFeed } from './components/WebhookFeed';
+import {
+  WebhookFeed,
+  type PingStatus,
+  type ResendOptions,
+  type ResendResult,
+} from './components/WebhookFeed';
 import { ChatSimulator } from './components/ChatSimulator';
 import { TicketExplorer } from './components/TicketExplorer';
 import { UserLookupTester } from './components/UserLookupTester';
@@ -278,10 +283,22 @@ export default function App() {
     await fetchData();
   };
 
-  const handleResendWebhook = async (logId: string) => {
-    const res = await apiFetch(`/api/webhooks/${encodeURIComponent(logId)}/resend`, { method: 'POST' });
-    if (!res.ok) throw new Error(`Resend failed: ${await readErrorDetail(res)}`);
+  const handleResendWebhook = async (logId: string, options: ResendOptions): Promise<ResendResult> => {
+    const res = await apiFetch(`/api/webhooks/${encodeURIComponent(logId)}/resend`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(options),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok && !body.debug) throw new Error(await readErrorDetail(res));
     await fetchData();
+    return { success: res.ok, message: body.message, debug: body.debug };
+  };
+
+  const handleCheckChatPing = async (nonce: string): Promise<PingStatus> => {
+    const res = await apiFetch(`/api/diagnostics/chat-ping/${encodeURIComponent(nonce)}`);
+    if (!res.ok) throw new Error(`Ping check failed: ${await readErrorDetail(res)}`);
+    return await res.json();
   };
 
   const handleRefreshDiagnostics = async () => {
@@ -333,6 +350,7 @@ export default function App() {
                 onClearLogs={handleClearLogs}
                 onRefresh={fetchData}
                 onResendWebhook={handleResendWebhook}
+                onCheckChatPing={handleCheckChatPing}
                 onSelectForChatSimulator={(ticketId) => {
                   setSelectedTicketId(ticketId);
                   setActiveTab('chat-simulator');

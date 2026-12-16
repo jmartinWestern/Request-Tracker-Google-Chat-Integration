@@ -9,7 +9,7 @@ let
   packageForSystem =
     if builtins.hasAttr pkgs.system self.packages
     then self.packages.${pkgs.system}.default
-    else throw "requestTrackerGoogleChat: unsupported system ${pkgs.system}; package supports x86_64-linux";
+   else throw "requestTrackerGoogleChat: unsupported system ${pkgs.system}; no package output exists for this system";
   configuredSecretPaths = filter (path: path != null) [
     cfg.secrets.rtAuthTokenFile
     cfg.secrets.rtWebhookSecretFile
@@ -18,11 +18,11 @@ let
     cfg.secrets.adminTokenFile
   ];
   secretChecks = concatMapStringsSep " " escapeShellArg configuredSecretPaths;
-  secretCheckScript = pkgs.writeShellScript "request-tracker-google-chat-check-secrets" ''
+   secretCheckScript = pkgs.writeShellScript "request-tracker-google-chat-check-secrets" ''
     set -eu
     for secret in ${secretChecks}; do
       test -r "$secret" || { echo "required secret file is missing or unreadable" >&2; exit 1; }
-      test "$(stat -c %U "$secret")" = "${cfg.user}" || { echo "secret file must be owned by ${cfg.user}" >&2; exit 1; }
+      ${pkgs.util-linux}/bin/runuser -u "${cfg.user}" -- ${pkgs.coreutils}/bin/test -r "$secret" || { echo "secret file is not readable by ${cfg.user}" >&2; exit 1; }
       mode=$(stat -c %a "$secret")
       test $((8#$mode & 077)) -eq 0 || { echo "secret file must not be readable by group or other users" >&2; exit 1; }
     done
@@ -42,6 +42,12 @@ in
       type = types.port;
       default = 3000;
       description = "TCP port on which RT Connect listens.";
+    };
+
+    listenAddress = mkOption {
+      type = types.strMatching "[^[:space:]]+";
+      default = "127.0.0.1";
+      description = "Address on which RT Connect listens. Keep localhost when public callbacks are routed through a reverse proxy.";
     };
 
     rtBaseUrl = mkOption {
@@ -194,10 +200,11 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" "sops-nix.service" ];
-      path = [ pkgs.coreutils ];
+      path = [ pkgs.coreutils pkgs.util-linux ];
       environment = {
         NODE_ENV = cfg.environment;
         PORT = toString cfg.port;
+        LISTEN_ADDRESS = cfg.listenAddress;
         RT_BASE_URL = cfg.rtBaseUrl;
         RT_CONNECT_WEBHOOK_ENDPOINT = cfg.webhookEndpoint;
         GOOGLE_CHAT_SPACE_NAME = cfg.googleChatSpaceName;
@@ -222,7 +229,6 @@ in
         User = cfg.user;
         Group = cfg.group;
         WorkingDirectory = cfg.stateDirectory;
-        StateDirectory = baseNameOf cfg.stateDirectory;
         Restart = cfg.restartPolicy;
         RestartSec = 5;
         NoNewPrivileges = true;
